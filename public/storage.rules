@@ -1,0 +1,48 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && request.auth.token.role == 'admin';
+    }
+
+    function isAllowedActaType() {
+      return request.resource.contentType.matches('image/.*') ||
+             request.resource.contentType == 'application/pdf';
+    }
+
+    function isUnder5MB() {
+      return request.resource.size < 5 * 1024 * 1024;
+    }
+
+    // Actas de nacimiento y documentos de menores: acceso estrictamente privado
+    // Ruta recomendada: /private/actas/{sport}/{teamId}/{playerId}.{ext}
+    match /private/actas/{sport}/{teamId}/{fileName} {
+      allow read: if isAdmin() || (
+        isSignedIn() &&
+        (request.auth.token.teamId == teamId || request.auth.token.msTeamId == teamId)
+      );
+      allow write: if (isAdmin() || (
+        isSignedIn() &&
+        request.auth.token.role in ['mana', 'admin'] &&
+        (request.auth.token.teamId == teamId || request.auth.token.msTeamId == teamId)
+      )) && isAllowedActaType() && isUnder5MB();
+      allow delete: if isAdmin();
+    }
+
+    // Logos públicos de equipos y patrocinadores (lectura pública, escritura admin)
+    match /public/logos/{allPaths=**} {
+      allow read: if true;
+      allow write: if isAdmin() && request.resource.contentType.matches('image/.*') && isUnder5MB();
+    }
+
+    // Bloqueo por defecto
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

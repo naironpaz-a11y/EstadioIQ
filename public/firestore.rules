@@ -1,0 +1,104 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function userEmail() {
+      return isSignedIn() && request.auth.token.email != null
+        ? request.auth.token.email.lower()
+        : '';
+    }
+
+    function userProfile() {
+      return isSignedIn() && exists(/databases/$(database)/documents/users/$(userEmail()))
+        ? get(/databases/$(database)/documents/users/$(userEmail())).data
+        : null;
+    }
+
+    // Preferir Custom Claims (role == "admin"); respaldo temporal en /users/{email}.r
+    function isAdmin() {
+      return isSignedIn() && (
+        request.auth.token.role == 'admin' ||
+        (userProfile() != null && userProfile().r == 'admin')
+      );
+    }
+
+    function isStaff() {
+      return isSignedIn() && userProfile() != null &&
+        userProfile().r in ['admin', 'mana', 'anot', 'narr'];
+    }
+
+    function isTeamManager(teamId) {
+      return isSignedIn() && userProfile() != null &&
+        userProfile().r in ['mana', 'anot'] &&
+        (userProfile().t == teamId || userProfile().msTeamId == teamId || userProfile().msTeamId == 'ALL');
+    }
+
+    // Usuarios y perfiles (solo el admin gestiona roles; cada usuario lee el suyo)
+    match /users/{emailId} {
+      allow read: if isAdmin() || (isSignedIn() && emailId == userEmail());
+      allow create, update, delete: if isAdmin();
+    }
+
+    // Equipos (lectura pública de ficha deportiva; nunca guardar actas en Base64 aquí)
+    match /teams/{teamId} {
+      allow read: if true;
+      allow create, delete: if isAdmin();
+      allow update: if (isAdmin() || isTeamManager(teamId))
+        && !('actaData' in request.resource.data);
+    }
+
+    // Torneos
+    match /tn/{tnId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    // Partidos de béisbol y softbol
+    match /games/{gameId} {
+      allow read: if true;
+      allow create, delete: if isAdmin() || isStaff();
+      allow update: if isAdmin() || isStaff();
+    }
+
+    // Solicitudes de cambio / eliminación
+    match /rq/{reqId} {
+      allow read: if isAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid);
+      allow create: if isSignedIn();
+      allow update, delete: if isAdmin();
+    }
+
+    // Fotos públicas de partidos
+    match /ph/{photoId} {
+      allow read: if true;
+      allow write: if isAdmin() || isStaff();
+    }
+
+    // Colección unificada de multideporte: volleyball, soccer, basketball, coaches
+    match /multisport/{sportDoc} {
+      allow read: if sportDoc != 'coaches' || isAdmin() || isSignedIn();
+      allow create, update: if isAdmin() || (
+        sportDoc in ['volleyball', 'soccer', 'basketball'] &&
+        isSignedIn() && userProfile() != null &&
+        userProfile().r in ['mana', 'anot'] &&
+        userProfile().msSport == sportDoc
+      );
+      allow delete: if isAdmin();
+    }
+
+    // Registro de auditoría de cambios (append-only para staff, lectura solo admin)
+    match /audit_log/{logId} {
+      allow read: if isAdmin();
+      allow create: if isSignedIn() && (isAdmin() || isStaff());
+      allow update, delete: if false;
+    }
+
+    // Bloqueo por defecto
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
